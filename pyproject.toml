@@ -1,0 +1,78 @@
+[project]
+name = "transport-gzm"
+version = "0.1.0"
+description = "MCP server wrapping the GTFS-RT live transit feed for GZM (Silesian Metropolis, Poland)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [
+    { name = "Wiktor Golicz", email = "102@users.noreply.github.com" },
+]
+keywords = ["mcp", "gtfs", "gtfs-rt", "transit", "gzm", "silesia", "poland", "transport"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+dependencies = [
+    # MCP SDK — official, runs the stdio/JSON-RPC transport
+    "mcp[cli]>=1.10,<2.0",
+    # Google's official protobuf bindings for GTFS-RT
+    "gtfs-realtime-bindings>=1.0,<2.0",
+    # Async HTTP client
+    "httpx>=0.27,<1.0",
+    # Pydantic for tool input validation (MCP SDK depends on this transitively)
+    "pydantic>=2.0,<3.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.6",
+    "mypy>=1.11",
+]
+test = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "respx>=0.21",  # httpx mocking
+]
+
+[project.scripts]
+transport-gzm = "transport_gzm.server:main"
+
+[project.urls]
+Homepage = "https://github.com/Wiktor102/transport-gzm"
+Repository = "https://github.com/Wiktor102/transport-gzm"
+Issues = "https://github.com/Wiktor102/transport-gzm/issues"
+"GTFS-RT source" = "https://otwartedane.metropoliagzm.pl"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/transport_gzm"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["E501"]  # line length handled by formatter
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_return_any = true
+disallow_untyped_defs = true

@@ -1,0 +1,38 @@
+name: transport-gzm
+services:
+  transport-gzm:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        PYTHON_VERSION: "3.12"
+    image: ghcr.io/wiktor102/transport-gzm:latest
+    # MCP servers are typically launched with `-i` (interactive) so they can
+    # read/write JSON-RPC on stdin/stdout. docker compose doesn't pass -i
+    # by default for `up`; users should run with `docker compose run --rm`
+    # or invoke the image directly:
+    #     docker run -i --rm ghcr.io/wiktor102/transport-gzm:latest
+    stdin_open: true
+    tty: false
+    restart: unless-stopped
+    environment:
+      # All overrides are optional; defaults match the upstream feed.
+      GZM_FEED_BASE_URL: ${GZM_FEED_BASE_URL:-https://gtfsrt.transportgzm.pl:5443/gtfsrt/gzm}
+      GZM_HTTP_TIMEOUT:  ${GZM_HTTP_TIMEOUT:-10}
+      GZM_CACHE_TTL:     ${GZM_CACHE_TTL:-10}
+      GZM_MAX_VEHICLES:  ${GZM_MAX_VEHICLES:-200}
+      GZM_MAX_TRIPS:     ${GZM_MAX_TRIPS:-200}
+      GZM_MAX_ALERTS:    ${GZM_MAX_ALERTS:-100}
+      LOG_LEVEL:         ${LOG_LEVEL:-INFO}
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      # MCP has no native health endpoint; the closest thing is to import
+      # the module and confirm the upstream feed is reachable. We disable
+      # by default; flip `disable: false` in your override if you need it.
+      disable: true
