@@ -40,6 +40,12 @@ class Config:
     max_alerts: int
     user_agent: str
     log_level: str
+    # static GTFS / SDIP
+    static_dataset_url: str
+    stop_directory_url: str
+    sdip_base_url: str
+    static_ttl_hours: float
+    coord_match_tolerance_m: float
 
     @classmethod
     def from_env(cls) -> Config:
@@ -58,4 +64,23 @@ class Config:
                 "transport-gzm-mcp/0.1 (+https://github.com/Wiktor102/transport-gzm)",
             ),
             log_level=_env_str("LOG_LEVEL", "INFO").upper(),
+            static_dataset_url=_env_str(
+                "GZM_STATIC_DATASET_URL",
+                # Daily-refreshed mirror of the official extended GTFS; this
+                # variant shares the RT feed's trip-id space (verified 2026-08),
+                # unlike the CKAN 'tymczasowa' dataset.
+                "https://github.com/TransportGZM-GTFS-mirror/"
+                "TransportGZM-GTFS-extended-ver/releases/latest/download/"
+                "TransportGZM-GTFS.zip",
+            ),
+            stop_directory_url=_env_str(
+                "GZM_STOP_DIRECTORY_URL",
+                "https://rj.transportgzm.pl/api/v2/stops/data/",
+            ),
+            sdip_base_url=_env_str(
+                "GZM_SDIP_BASE_URL",
+                "https://rj.transportgzm.pl/api/-",
+            ),
+            static_ttl_hours=float(_env_int("GZM_STATIC_TTL_HOURS", 24)),
+            coord_match_tolerance_m=float(_env_int("GZM_COORD_MATCH_TOLERANCE_M", 20)),
         )

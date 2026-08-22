@@ -245,12 +245,25 @@ def test_vehicles_unfiltered(stub: _StubClient) -> None:
     assert ids == {"BUS-100", "TRAM-50"}
 
 
-def test_vehicles_filtered_by_route(stub: _StubClient) -> None:
-    from transport_gzm.server import _tool_vehicles
+def test_vehicles_filtered_by_route(stub: _StubClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from transport_gzm import server as srv_mod
+    from transport_gzm.static_data import StaticDataProvider, StaticIndex
 
-    j = json.loads(asyncio.run(_tool_vehicles(stub, {"route_id": "T2", "limit": 10}))[0].text)  # type: ignore[arg-type]
+    idx = StaticIndex(built_at=time.time(), feed_version="test")
+    idx.trips["trip-B"] = {"route_id": "rT2", "headsign": None, "short_name": None, "direction_id": None}
+    idx.routes["rT2"] = {"short_name": "T2", "long_name": None, "type": "0", "color": None}
+    idx.trips["trip-A"] = {"route_id": "r6", "headsign": None, "short_name": None, "direction_id": None}
+    idx.routes["r6"] = {"short_name": "6", "long_name": None, "type": "3", "color": None}
+
+    class _StubProvider:
+        async def get_index(self) -> StaticIndex:
+            return idx
+
+    monkeypatch.setattr(srv_mod, "_get_static_provider", lambda: _StubProvider())
+    j = json.loads(asyncio.run(srv_mod._tool_vehicles(stub, {"route_id": "T2", "limit": 10}))[0].text)  # type: ignore[arg-type]
     assert j["count"] == 1
     assert j["items"][0]["vehicle_id"] == "TRAM-50"
+    assert j["items"][0]["route_short_name"] == "T2"
 
 
 def test_vehicles_filtered_by_stop(stub: _StubClient) -> None:
@@ -290,19 +303,17 @@ def test_trip_updates_filtered_by_stop(stub: _StubClient) -> None:
     assert j["items"][0]["trip"]["trip_id"] == "trip-A"
 
 
-def test_next_arrivals(stub: _StubClient) -> None:
-    from transport_gzm.server import _tool_next_arrivals
+def test_next_departures_requires_stop() -> None:
+    from transport_gzm.server import _tool_next_departures
 
-    j = json.loads(asyncio.run(_tool_next_arrivals(stub, {"stop_id": "s_200", "limit": 5}))[0].text)  # type: ignore[arg-type]
-    assert j["count"] == 1
-    assert j["items"][0]["route_id"] == "6"
-    assert j["items"][0]["minutes_from_now"] is not None
+    j = json.loads(asyncio.run(_tool_next_departures(_StubClient(_make_bundle()), {"stop_id": ""}))[0].text)  # type: ignore[arg-type]
+    assert "error" in j
 
 
-def test_next_arrivals_requires_stop(stub: _StubClient) -> None:
-    from transport_gzm.server import _tool_next_arrivals
+def test_next_departures_unknown_stop() -> None:
+    from transport_gzm.server import _tool_next_departures
 
-    j = json.loads(asyncio.run(_tool_next_arrivals(stub, {"stop_id": ""}))[0].text)  # type: ignore[arg-type]
+    j = json.loads(asyncio.run(_tool_next_departures(_StubClient(_make_bundle()), {"stop_id": "nope"}))[0].text)  # type: ignore[arg-type]
     assert "error" in j
 
 

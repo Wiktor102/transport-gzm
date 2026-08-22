@@ -28,8 +28,33 @@ from mcp.types import (
 
 from .client import FeedError, GZMClient
 from .config import Config
+from .static_data import (
+    StaticDataError,
+    StaticDataProvider,
+    fetch_sdip_departures,
+)
 
 logger = logging.getLogger(__name__)
+
+# Long-lived static-data provider (lazily downloads + caches the GTFS zip
+# and stop directory for GZM_STATIC_TTL_HOURS).
+_static_provider: StaticDataProvider | None = None
+
+
+def _get_static_provider() -> StaticDataProvider:
+    global _static_provider
+    if _static_provider is None:
+        _static_provider = StaticDataProvider()
+    return _static_provider
+
+
+async def _resolve_trip_static(trip_id: str | None) -> dict[str, Any] | None:
+    if not trip_id:
+        return None
+    try:
+        return await _get_static_provider().resolve_trip(trip_id)
+    except StaticDataError:
+        return None
 
 
 # --------------------------------------------------------------------------- #
@@ -145,32 +170,63 @@ TOOLS: list[Tool] = [
         },
     ),
     Tool(
-        name="next_arrivals",
+        name="next_departures",
         description=(
-            "Get upcoming arrivals at a specific stop, across all routes, "
-            "sorted by predicted arrival time. Equivalent to a digital "
-            "departure board. Returns the 'minutes_from_now' field already "
-            "computed for you."
+            "Get the LIVE departure board for a stop — real predicted "
+            "departures in minutes from GZM's official passenger information "
+            "system (SDIP), exactly what the stop displays show. Use "
+            "search_stops first to get the stop's rj_stop_id. Optionally "
+            "filter by line."
         ),
         inputSchema={
             "type": "object",
             "properties": {
                 "stop_id": {
                     "type": "string",
-                    "description": "GTFS stop id, e.g. 's_1234'.",
+                    "description": (
+                        "Stop id: preferably rj_stop_id from search_stops; a "
+                        "GTFS stop_id is also accepted and mapped to the "
+                        "nearest pole."
+                    ),
                 },
-                "route_id": {
+                "line": {
                     "type": "string",
-                    "description": "Optional: only show arrivals on this route.",
+                    "description": "Optional: only departures of this line (e.g. 'T15').",
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 100,
-                    "description": "Maximum arrivals to return (default 20).",
+                    "description": "Maximum departures to return (default 20).",
                 },
             },
             "required": ["stop_id"],
+            "additionalProperties": False,
+        },
+    ),
+    Tool(
+        name="search_stops",
+        description=(
+            "Find transit stops by name, e.g. 'Sosnowiec Dworzec' or 'Katowice "
+            "Rynek'. Returns stop ids (rj_stop_id for next_departures and "
+            "gtfs_stop_id for schedule lookups) with coordinates. Match is "
+            "case-insensitive substring."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Part of the stop name (min 2 characters).",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "Maximum stops to return (default 20).",
+                },
+            },
+            "required": ["query"],
             "additionalProperties": False,
         },
     ),
@@ -290,16 +346,42 @@ async def _tool_vehicles(client: GZMClient, args: dict[str, Any]) -> list[TextCo
     limit = min(int(args.get("limit") or cfg.max_vehicles), 1000)
     route_id = args.get("route_id")
     stop_id = args.get("stop_id")
+
+    # The RT feed carries no route_id on trip descriptors; resolve each
+    # vehicle's line number from static GTFS via trip_id.
+    provider = _get_static_provider()
+    try:
+        index = await provider.get_index()
+    except StaticDataError as exc:
+        return _err(f"static GTFS unavailable: {exc}")
+
+    def _route_of(v: dict[str, Any]) -> tuple[str | None, str | None]:
+        """Return (gtfs_route_id, route_short_name) for a vehicle."""
+        trip = v.get("trip") or {}
+        t = index.trips.get(trip.get("trip_id") or "")
+        if not t:
+            return None, None
+        r = index.routes.get(t["route_id"], {})
+        return t["route_id"], r.get("short_name")
+
     out: list[dict[str, Any]] = []
+    total = 0
     for v in feed.vehicle:
-        if route_id and (v.get("trip") or {}).get("route_id") != route_id:
+        gtfs_route, short = _route_of(v)
+        total += 1
+        if route_id and short != route_id and gtfs_route != route_id:
             continue
         if stop_id and v.get("stop_id") != stop_id:
             continue
-        out.append(v)
+        enriched = dict(v)
+        enriched["route_id"] = gtfs_route
+        enriched["route_short_name"] = short
+        out.append(enriched)
         if len(out) >= limit:
             break
-    return _ok(_envelope(out, total=len(feed.vehicle), limit=limit, feed_age=feed.age_seconds))
+    env = _envelope(out, total=total, limit=limit, feed_age=feed.age_seconds)
+    env["static_feed_version"] = index.feed_version
+    return _ok(env)
 
 
 async def _tool_vehicle_by_id(client: GZMClient, args: dict[str, Any]) -> list[TextContent]:
@@ -312,6 +394,10 @@ async def _tool_vehicle_by_id(client: GZMClient, args: dict[str, Any]) -> list[T
         return _err(f"feed unavailable: {exc}")
     if v is None:
         return _err(f"vehicle {vid!r} not found in current feed")
+    static = await _resolve_trip_static((v.get("trip") or {}).get("trip_id"))
+    if static:
+        v = dict(v)
+        v["static_trip"] = static
     return _ok(v)
 
 
@@ -340,25 +426,86 @@ async def _tool_trip_updates(client: GZMClient, args: dict[str, Any]) -> list[Te
     return _ok(_envelope(out, total=len(feed.trip_update), limit=limit, feed_age=feed.age_seconds))
 
 
-async def _tool_next_arrivals(client: GZMClient, args: dict[str, Any]) -> list[TextContent]:
+async def _tool_next_departures(client: GZMClient, args: dict[str, Any]) -> list[TextContent]:
+    """Live departure board from GZM's own SDIP (real-time passenger info).
+
+    Accepts either an rj/SDIP stop id (from search_stops) or a GTFS stop_id
+    (mapped to the nearest directory pole).
+    """
     stop_id = args.get("stop_id")
     if not isinstance(stop_id, str) or not stop_id:
         return _err("stop_id is required")
     limit = min(int(args.get("limit") or 20), 100)
-    route_id = args.get("route_id")
+    provider = _get_static_provider()
     try:
-        rows = await client.get_next_arrivals(stop_id, route_id=route_id, limit=limit)
-    except FeedError as exc:
-        return _err(f"feed unavailable: {exc}")
-    feed = await client.get_feed()
+        index = await provider.get_index()
+    except StaticDataError as exc:
+        return _err(f"static data unavailable: {exc}")
+
+    entry = index.directory.get(stop_id)
+    if entry is None:
+        # maybe a GTFS stop id was passed — find the closest directory pole
+        gtfs_stop = index.stops.get(stop_id)
+        if gtfs_stop is None:
+            return _err(
+                f"stop {stop_id!r} unknown. Use the search_stops tool to find "
+                "stop ids by name."
+            )
+        best = None
+        for e in index.directory.values():
+            d = (e.lat - gtfs_stop["lat"]) ** 2 + (e.lon - gtfs_stop["lon"]) ** 2
+            if best is None or d < best[0]:
+                best = (d, e)
+        if best is None:
+            return _err("no SDIP stops available for mapping")
+        entry = best[1]
+
+    cfg = Config.from_env()
+    try:
+        board = await fetch_sdip_departures(provider._http, cfg.sdip_base_url, entry.rj_stop_id)
+    except StaticDataError as exc:
+        return _err(str(exc))
+
+    deps = board["departures"]
+    if args.get("line"):
+        deps = [d for d in deps if d["line"] == args["line"]]
     return _ok(
         {
-            "stop_id": stop_id,
-            "count": len(rows),
-            "feed_age_seconds": round(feed.age_seconds, 1),
-            "items": rows,
+            "stop": {
+                "rj_stop_id": entry.rj_stop_id,
+                "name": entry.name,
+                "lat": entry.lat,
+                "lon": entry.lon,
+                "gtfs_stop_id": entry.gtfs_stop_id,
+            },
+            "data_updated": board["updated"],
+            "count": len(deps[:limit]),
+            "items": deps[:limit],
         }
     )
+
+
+async def _tool_search_stops(client: GZMClient, args: dict[str, Any]) -> list[TextContent]:
+    query = args.get("query")
+    if not isinstance(query, str) or len(query.strip()) < 2:
+        return _err("query is required (min 2 characters)")
+    limit = min(int(args.get("limit") or 20), 100)
+    provider = _get_static_provider()
+    try:
+        hits = await provider.search_stops(query.strip(), limit=limit)
+    except StaticDataError as exc:
+        return _err(f"static data unavailable: {exc}")
+    items = [
+        {
+            "rj_stop_id": h.rj_stop_id,
+            "gtfs_stop_id": h.gtfs_stop_id,
+            "name": h.name,
+            "lat": h.lat,
+            "lon": h.lon,
+        }
+        for h in hits
+    ]
+    return _ok({"count": len(items), "query": query.strip(), "items": items})
 
 
 async def _tool_alerts(client: GZMClient, args: dict[str, Any]) -> list[TextContent]:
@@ -408,7 +555,8 @@ TOOL_HANDLERS = {
     "vehicles": _tool_vehicles,
     "vehicle_by_id": _tool_vehicle_by_id,
     "trip_updates": _tool_trip_updates,
-    "next_arrivals": _tool_next_arrivals,
+    "next_departures": _tool_next_departures,
+    "search_stops": _tool_search_stops,
     "alerts": _tool_alerts,
     "alert_by_id": _tool_alert_by_id,
 }
