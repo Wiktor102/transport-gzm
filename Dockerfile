@@ -46,6 +46,9 @@ RUN groupadd --system --gid 10001 app \
 COPY --from=builder /install /usr/local
 COPY src   /app/src
 COPY pyproject.toml /app/
+# COPY preserves host modes; source files can be 0600 on the build host,
+# which the non-root app user (UID 10001) cannot read. Normalize perms.
+RUN chmod -R a+rX /app/src /app/pyproject.toml
 
 # Make the package importable via PYTHONPATH and provide a stable launcher.
 ENV PYTHONPATH=/app/src \
